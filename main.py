@@ -1,3 +1,4 @@
+import argparse
 import importlib.util
 import re
 import shutil
@@ -13,7 +14,6 @@ import yt_dlp
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-PLAYLISTS_FILE = SCRIPT_DIR / "playlists.txt"
 USER_AGENT = "trackaggregator/0.2 (https://github.com/)"
 REQUEST_TIMEOUT = 30
 DENO_PATH = Path(sys.executable).with_name("deno")
@@ -33,12 +33,12 @@ def safe_name(value):
     return value or "Unknown"
 
 
-def get_playlist_urls():
-    if not PLAYLISTS_FILE.is_file():
-        raise FileNotFoundError(f"Playlist list not found: {PLAYLISTS_FILE}")
+def get_urls(url_file):
+    if not url_file.is_file():
+        raise FileNotFoundError(f"URL list not found: {url_file}")
     return [
         line.strip()
-        for line in PLAYLISTS_FILE.read_text(encoding="utf-8").splitlines()
+        for line in url_file.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ]
 
@@ -299,16 +299,25 @@ def process_track(url, directories_by_album):
     print(f"  Saved: {audio_path}")
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Download tracks from YouTube Music playlist or track URLs."
+    )
+    parser.add_argument("url_file", type=Path, help="text file containing one URL per line")
+    args = parser.parse_args(argv)
+    try:
+        urls = get_urls(args.url_file)
+    except OSError as error:
+        parser.error(str(error))
+
     warn_if_youtube_components_missing()
-    playlist_urls = get_playlist_urls()
-    if not playlist_urls:
-        print(f"No playlist URLs found in {PLAYLISTS_FILE}")
+    if not urls:
+        print(f"No URLs found in {args.url_file}")
         return
 
     directories_by_album = {}
-    for playlist_url in playlist_urls:
-        print(f"Playlist: {playlist_url}")
+    for source_url in urls:
+        print(f"URL: {source_url}")
         try:
             with yt_dlp.YoutubeDL({
                 **YDL_COOKIE_OPTIONS,
@@ -317,14 +326,17 @@ def main():
                 "extract_flat": "in_playlist",
                 "skip_download": True,
             }) as ydl:
-                playlist = ydl.extract_info(playlist_url, download=False)
+                result = ydl.extract_info(source_url, download=False)
         except yt_dlp.utils.DownloadError as error:
-            print(f"  Could not read playlist: {error}", file=sys.stderr)
+            print(f"  Could not read URL: {error}", file=sys.stderr)
             continue
 
-        entries = list(playlist.get("entries") or []) if playlist else []
-        if not entries and playlist and track_url(playlist):
-            entries = [playlist]
+        entries = list(result.get("entries") or []) if result else []
+        if not entries and result and track_url(result):
+            entries = [result]
+        if not entries:
+            print("  No tracks found", file=sys.stderr)
+            continue
         for index, entry in enumerate(entries, start=1):
             if not entry:
                 continue

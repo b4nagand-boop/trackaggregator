@@ -3,7 +3,7 @@
 
 # trackaggregator
 
-Downloads tracks from the YouTube Music playlists listed in `playlists.txt`, organizes them into album folders, adds metadata and album art, and fetches lyrics from LRCLIB.
+Downloads tracks from YouTube Music playlist and track URLs, organizes them into album folders, adds metadata and album art, and fetches lyrics from LRCLIB.
 
 For each track, the downloader writes an AAC `.m4a` file with embedded title, artist, album, year, genre, and cover art. It also saves a 1024×1024 `cover.jpg` and an `.lrc` lyrics file beside the track.
 
@@ -26,10 +26,10 @@ python -m pip install -r requirements.txt
 
 Install Deno separately and ensure it is available on `PATH`. The `yt-dlp[default]` dependency includes yt-dlp's JavaScript challenge solver; Deno lets yt-dlp run it to retrieve YouTube audio formats.
 
-Add one YouTube Music playlist URL per line to `playlists.txt`, then run:
+Create a text file containing one YouTube Music playlist or track URL per line. Blank lines and lines beginning with `#` are ignored. Then pass the file's path to the script:
 
 ```sh
-python downloader.py
+python3 main.py mycustomlist.txt
 ```
 
-Downloads are saved beside the script. Existing audio and lyrics files are skipped on subsequent runs.
+The file path is relative to the current working directory unless it is absolute. Downloads are saved beside the script. Existing audio and lyrics files are skipped on subsequent runs.

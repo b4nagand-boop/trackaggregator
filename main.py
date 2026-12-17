@@ -184,9 +184,19 @@ def probe_audio_codec(source):
     return result.stdout.strip()
 
 
-def write_m4a(source, cover, destination, title, artist, album, year, genre):
+def write_m4a(
+    source, cover, destination, title, artist, album, year, genre, normalize_audio=True
+):
     codec = probe_audio_codec(source)
-    audio_codec_options = ["-c:a", "copy"] if codec == "aac" else ["-c:a", "aac", "-b:a", "256k"]
+    if normalize_audio:
+        audio_codec_options = [
+            "-c:a", "aac", "-b:a", "256k",
+            "-af", "loudnorm=I=-14:TP=-1:LRA=11",
+        ]
+    else:
+        audio_codec_options = (
+            ["-c:a", "copy"] if codec == "aac" else ["-c:a", "aac", "-b:a", "256k"]
+        )
     command = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(source),
@@ -239,7 +249,7 @@ def album_directory(album, artist, directories_by_album):
     return candidate
 
 
-def process_track(url, directories_by_album, cookie_options):
+def process_track(url, directories_by_album, cookie_options, normalize_audio=True):
     with yt_dlp.YoutubeDL({
         **YDL_BASE_OPTIONS,
         **cookie_options,
@@ -301,7 +311,10 @@ def process_track(url, directories_by_album, cookie_options):
             downloaded = [path for path in Path(temp_dir).iterdir() if path.is_file()]
             if len(downloaded) != 1:
                 raise RuntimeError(f"Expected one downloaded audio file, found {len(downloaded)}")
-            write_m4a(downloaded[0], cover, audio_path, title, artist, album, year, genre)
+            write_m4a(
+                downloaded[0], cover, audio_path, title, artist, album, year, genre,
+                normalize_audio=normalize_audio,
+            )
 
     if not lyrics_path.exists():
         download_lyrics(artist, title, album, duration, lyrics_path)
@@ -324,6 +337,11 @@ def main(argv=None):
         type=Path,
         metavar="FILE",
         help="read cookies from a Netscape-format cookie file",
+    )
+    parser.add_argument(
+        "--no-normalize",
+        action="store_true",
+        help="disable loudness normalization (enabled by default)",
     )
     args = parser.parse_args(argv)
     try:
@@ -371,7 +389,12 @@ def main(argv=None):
                 continue
             print(f"[{index}/{len(entries)}] {entry.get('title') or url}")
             try:
-                process_track(url, directories_by_album, cookie_options)
+                process_track(
+                    url,
+                    directories_by_album,
+                    cookie_options,
+                    normalize_audio=not args.no_normalize,
+                )
             except (yt_dlp.utils.DownloadError, requests.RequestException, RuntimeError,
                     subprocess.CalledProcessError, OSError, ValueError) as error:
                 print(f"  Failed: {error}", file=sys.stderr)

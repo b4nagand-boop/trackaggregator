@@ -33,6 +33,12 @@ python3 main.py mycustomlist.txt
 
 The file path is relative to the current working directory unless it is absolute. Downloads are saved beside the script. Existing audio and lyrics files are skipped on subsequent runs.
 
+Audio is loudness-normalized by default to a target of **−14 LUFS** integrated loudness and **−1 dBTP** maximum true peak. Normalization requires re-encoding the audio to AAC at 256 kbps. To disable normalization and preserve AAC streams when possible, use:
+
+```sh
+python3 main.py mycustomlist.txt --no-normalize
+```
+
 ## Optional YouTube cookies
 
 Cookies are not read from a browser unless you explicitly request it. If YouTube requires an authenticated session, choose one of these options:

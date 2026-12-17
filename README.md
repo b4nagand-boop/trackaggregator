@@ -12,7 +12,6 @@ For each track, the downloader writes an AAC `.m4a` file with embedded title, ar
 - Python 3.10 or later
 - [FFmpeg](https://ffmpeg.org/) (including `ffprobe`)
 - [Deno 2.3 or later](https://docs.deno.com/runtime/getting_started/installation/)
-- Firefox, for yt-dlp's browser-cookie option
 
 ## Setup
 
@@ -33,3 +32,27 @@ python3 main.py mycustomlist.txt
 ```
 
 The file path is relative to the current working directory unless it is absolute. Downloads are saved beside the script. Existing audio and lyrics files are skipped on subsequent runs.
+
+## Optional YouTube cookies
+
+Cookies are not read from a browser unless you explicitly request it. If YouTube requires an authenticated session, choose one of these options:
+
+```sh
+# Read cookies from a browser supported by yt-dlp, such as firefox, chrome, or edge
+python3 main.py mycustomlist.txt --cookies-from-browser firefox
+
+# Read cookies from a Netscape-format cookies.txt file
+python3 main.py mycustomlist.txt --cookies /path/to/cookies.txt
+```
+
+The options are mutually exclusive. Browser names and profile support depend on yt-dlp and the browser installed on your computer. Close the browser before running the command if yt-dlp cannot access its cookie database.
+
+### Exporting cookies with Firefox for Android
+
+Firefox for Android supports add-ons, though the available extensions and their interfaces can vary by Firefox version. To use cookies from your signed-in YouTube account:
+
+1. In Firefox for Android, open **Menu → Add-ons** and install a reputable cookie-export extension from Mozilla Add-ons that can export cookies in **Netscape `cookies.txt` format**. Review its permissions; an extension that exports cookies can access sensitive account data.
+2. Sign in to YouTube or YouTube Music in Firefox, then use the extension on the YouTube site to export cookies for YouTube (including relevant `youtube.com` domains) as a Netscape-format text file. Do not use a JSON export unless it can be converted to Netscape format.
+3. Transfer the file securely to the computer where you run trackaggregator, then point `--cookies` to it.
+
+Treat the exported file like a password: do not share it, commit it, or leave it in a public folder. Delete it when you no longer need it, and sign out of YouTube or revoke active sessions if the file may have been exposed. Cookie exports expire and may need to be recreated.

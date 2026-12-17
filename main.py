@@ -18,9 +18,8 @@ USER_AGENT = "trackaggregator/0.2 (https://github.com/)"
 REQUEST_TIMEOUT = 30
 DENO_PATH = Path(sys.executable).with_name("deno")
 DENO_PATH = str(DENO_PATH) if DENO_PATH.is_file() else shutil.which("deno")
-YDL_COOKIE_OPTIONS = {
+YDL_BASE_OPTIONS = {
     **({"js_runtimes": {"deno": {"path": DENO_PATH}}} if DENO_PATH else {}),
-    "cookiesfrombrowser": ("firefox",),
 }
 
 musicbrainzngs.set_useragent("trackaggregator", "0.2", "https://github.com/")
@@ -41,6 +40,14 @@ def get_urls(url_file):
         for line in url_file.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ]
+
+
+def get_cookie_options(args):
+    if args.cookies_from_browser:
+        return {"cookiesfrombrowser": (args.cookies_from_browser,)}
+    if args.cookies:
+        return {"cookiefile": str(args.cookies)}
+    return {}
 
 
 def warn_if_youtube_components_missing():
@@ -232,9 +239,10 @@ def album_directory(album, artist, directories_by_album):
     return candidate
 
 
-def process_track(url, directories_by_album):
+def process_track(url, directories_by_album, cookie_options):
     with yt_dlp.YoutubeDL({
-        **YDL_COOKIE_OPTIONS,
+        **YDL_BASE_OPTIONS,
+        **cookie_options,
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
@@ -280,7 +288,8 @@ def process_track(url, directories_by_album):
     if not audio_path.exists():
         with tempfile.TemporaryDirectory(dir=directory) as temp_dir:
             download_options = {
-                **YDL_COOKIE_OPTIONS,
+                **YDL_BASE_OPTIONS,
+                **cookie_options,
                 "quiet": True,
                 "no_warnings": True,
                 "noplaylist": True,
@@ -304,12 +313,27 @@ def main(argv=None):
         description="Download tracks from YouTube Music playlist or track URLs."
     )
     parser.add_argument("url_file", type=Path, help="text file containing one URL per line")
+    cookie_source = parser.add_mutually_exclusive_group()
+    cookie_source.add_argument(
+        "--cookies-from-browser",
+        metavar="BROWSER",
+        help="read cookies from a browser supported by yt-dlp (for example, firefox or chrome)",
+    )
+    cookie_source.add_argument(
+        "--cookies",
+        type=Path,
+        metavar="FILE",
+        help="read cookies from a Netscape-format cookie file",
+    )
     args = parser.parse_args(argv)
     try:
         urls = get_urls(args.url_file)
     except OSError as error:
         parser.error(str(error))
+    if args.cookies and not args.cookies.is_file():
+        parser.error(f"Cookie file not found: {args.cookies}")
 
+    cookie_options = get_cookie_options(args)
     warn_if_youtube_components_missing()
     if not urls:
         print(f"No URLs found in {args.url_file}")
@@ -320,7 +344,8 @@ def main(argv=None):
         print(f"URL: {source_url}")
         try:
             with yt_dlp.YoutubeDL({
-                **YDL_COOKIE_OPTIONS,
+                **YDL_BASE_OPTIONS,
+                **cookie_options,
                 "quiet": True,
                 "no_warnings": True,
                 "extract_flat": "in_playlist",
@@ -346,7 +371,7 @@ def main(argv=None):
                 continue
             print(f"[{index}/{len(entries)}] {entry.get('title') or url}")
             try:
-                process_track(url, directories_by_album)
+                process_track(url, directories_by_album, cookie_options)
             except (yt_dlp.utils.DownloadError, requests.RequestException, RuntimeError,
                     subprocess.CalledProcessError, OSError, ValueError) as error:
                 print(f"  Failed: {error}", file=sys.stderr)

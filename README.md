@@ -31,7 +31,15 @@ Create a text file containing one YouTube Music playlist or track URL per line. 
 python3 main.py mycustomlist.txt
 ```
 
-The file path is relative to the current working directory unless it is absolute. Downloads are saved beside the script. Existing audio and lyrics files are skipped on subsequent runs.
+The file path is relative to the current working directory unless it is absolute. By default, downloads are saved beside the script. Use `--output-dir` to choose another destination:
+
+```sh
+python3 main.py mycustomlist.txt --output-dir ~/Music/trackaggregator
+```
+
+Album folders, audio, artwork, and lyrics are saved under the selected output directory. Existing audio and lyrics files are skipped on subsequent runs. Album artwork is taken from a matching YouTube Topic track when available, with Cover Art Archive used as the fallback.
+
+The script shows track progress and a live download bar in interactive terminals. In non-interactive output, it prints concise download status instead.
 
 Audio is loudness-normalized by default to a target of **−14 LUFS** integrated loudness and **−1 dBTP** maximum true peak. Normalization requires re-encoding the audio to AAC at 256 kbps. To disable normalization and preserve AAC streams when possible, use:
 

@@ -1,5 +1,6 @@
 import argparse
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
@@ -103,7 +104,7 @@ def find_musicbrainz_metadata(artist, title, album):
     return {}
 
 
-def get_cover_url(release_id, fallback_url):
+def get_cover_url(release_id):
     if release_id:
         try:
             response = http.get(
@@ -119,7 +120,87 @@ def get_cover_url(release_id, fallback_url):
                 return images[0].get("image")
         except (requests.RequestException, ValueError) as error:
             print(f"  Artwork archive lookup failed: {error}", file=sys.stderr)
-    return fallback_url
+    return None
+
+
+def normalized_text(value):
+    return re.sub(r"[^\w]+", " ", str(value or "").casefold()).strip()
+
+
+def topic_channel_artist(info):
+    for channel in (info.get("channel"), info.get("uploader")):
+        if channel and channel.casefold().endswith(" - topic"):
+            return normalized_text(channel[:-8])
+    return None
+
+
+def is_topic_release_track(info, artist, title, album):
+    channel_artist = topic_channel_artist(info)
+    if not channel_artist:
+        return False
+
+    track_title = normalized_text(info.get("track") or info.get("title"))
+    requested_title = normalized_text(title)
+    if not requested_title or not (
+        track_title == requested_title
+        or f" {requested_title} " in f" {track_title} "
+    ):
+        return False
+
+    artist_names = artist if isinstance(artist, list) else re.split(
+        r"\s+(?:feat(?:uring)?\.?|with)\s+|,\s*| & | x ",
+        str(artist or ""),
+        flags=re.IGNORECASE,
+    )
+    if not any(normalized_text(name) == channel_artist for name in artist_names):
+        return False
+
+    release_album = normalized_text(info.get("album"))
+    requested_album = normalized_text(album)
+    return not release_album or not requested_album or release_album == requested_album
+
+
+def cover_thumbnail(info):
+    if info.get("thumbnail"):
+        return info["thumbnail"]
+    thumbnails = info.get("thumbnails") or []
+    usable = [thumbnail for thumbnail in thumbnails if thumbnail.get("url")]
+    if not usable:
+        return None
+    best = max(
+        usable,
+        key=lambda thumbnail: (
+            thumbnail.get("preference") or 0,
+            (thumbnail.get("width") or 0) * (thumbnail.get("height") or 0),
+        ),
+    )
+    return best["url"]
+
+
+def get_topic_release_cover_url(info, artist, title, album, cookie_options):
+    if is_topic_release_track(info, artist, title, album):
+        return cover_thumbnail(info)
+
+    search_terms = " ".join(part for part in (artist, title, album) if part)
+    try:
+        with yt_dlp.YoutubeDL({
+            **YDL_BASE_OPTIONS,
+            **cookie_options,
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": True,
+        }) as ydl:
+            results = ydl.extract_info(f"ytsearch10:{search_terms}", download=False)
+    except yt_dlp.utils.DownloadError as error:
+        print(f"  YouTube Topic release lookup failed: {error}", file=sys.stderr)
+        return None
+
+    for result in (results or {}).get("entries") or []:
+        if result and is_topic_release_track(result, artist, title, album):
+            thumbnail = cover_thumbnail(result)
+            if thumbnail:
+                return thumbnail
+    return None
 
 
 def download_cover(cover_url, destination):
@@ -130,16 +211,18 @@ def download_cover(cover_url, destination):
 
     with tempfile.TemporaryDirectory(dir=destination.parent) as temp_dir:
         source = Path(temp_dir) / "cover-source"
+        converted = Path(temp_dir) / "cover.jpg"
         source.write_bytes(response.content)
         subprocess.run(
             [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-i", str(source),
                 "-vf", "scale=1024:1024:force_original_aspect_ratio=increase,crop=1024:1024",
-                "-frames:v", "1", "-q:v", "2", str(destination),
+                "-frames:v", "1", "-q:v", "2", str(converted),
             ],
             check=True,
         )
+        converted.replace(destination)
 
 
 def download_lyrics(artist, title, album, duration, destination):
@@ -226,22 +309,22 @@ def write_m4a(
     subprocess.run(command, check=True)
 
 
-def album_directory(album, artist, directories_by_album):
+def album_directory(album, artist, directories_by_album, output_dir):
     identity = (artist.casefold(), album.casefold())
     if identity in directories_by_album:
         return directories_by_album[identity]
 
     name = safe_name(album)
-    candidate = SCRIPT_DIR / name
+    candidate = output_dir / name
     owner = next(
         (key for key, path in directories_by_album.items() if path == candidate),
         None,
     )
     if owner is not None and owner != identity:
-        candidate = SCRIPT_DIR / f"{name} - {safe_name(artist)}"
+        candidate = output_dir / f"{name} - {safe_name(artist)}"
         suffix = 2
         while candidate in directories_by_album.values():
-            candidate = SCRIPT_DIR / f"{name} - {safe_name(artist)} ({suffix})"
+            candidate = output_dir / f"{name} - {safe_name(artist)} ({suffix})"
             suffix += 1
 
     directories_by_album[identity] = candidate
@@ -249,7 +332,69 @@ def album_directory(album, artist, directories_by_album):
     return candidate
 
 
-def process_track(url, directories_by_album, cookie_options, normalize_audio=True):
+def human_size(size):
+    size = float(size or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024
+
+
+def human_duration(seconds):
+    if seconds is None:
+        return "--:--"
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def download_progress_hook(title):
+    announced = False
+    is_tty = sys.stderr.isatty()
+    use_color = is_tty and "NO_COLOR" not in os.environ
+
+    def report(status):
+        nonlocal announced
+        state = status.get("status")
+        if state == "downloading":
+            downloaded = status.get("downloaded_bytes") or 0
+            total = status.get("total_bytes") or status.get("total_bytes_estimate")
+            speed = status.get("speed")
+            eta = status.get("eta")
+            if is_tty:
+                announced = True
+                columns = shutil.get_terminal_size((80, 20)).columns
+                label_width = max(12, min(len(title), 30))
+                bar_width = max(10, min(30, columns - label_width - 35))
+                fraction = min(downloaded / total, 1) if total else 0
+                filled = int(bar_width * fraction)
+                bar = "━" * filled + "─" * (bar_width - filled)
+                color = "\033[36m" if use_color else ""
+                reset = "\033[0m" if use_color else ""
+                percent = f"{fraction * 100:5.1f}%" if total else human_size(downloaded)
+                speed_text = f"{human_size(speed)}/s" if speed else "--"
+                sys.stderr.write(
+                    f"\r{title[:label_width]:<{label_width}} "
+                    f"{color}{bar}{reset} {percent}  {speed_text}  ETA {human_duration(eta)}"
+                )
+                sys.stderr.flush()
+            elif not announced:
+                print(f"  Downloading: {title}", file=sys.stderr)
+                announced = True
+        elif state == "finished" and is_tty:
+            color = "\033[32m" if use_color else ""
+            reset = "\033[0m" if use_color else ""
+            sys.stderr.write(f"\r{color}━ Download complete: {title}{reset}\n")
+            sys.stderr.flush()
+        elif state == "error" and is_tty:
+            sys.stderr.write("\n")
+
+    return report
+
+
+def process_track(
+    url, directories_by_album, cookie_options, covers_checked, output_dir,
+    normalize_audio=True,
+):
     with yt_dlp.YoutubeDL({
         **YDL_BASE_OPTIONS,
         **cookie_options,
@@ -282,15 +427,33 @@ def process_track(url, directories_by_album, cookie_options, normalize_audio=Tru
     year = year or musicbrainz.get("year") or "Unknown"
     genre = genre or musicbrainz.get("genre") or "Unknown"
 
-    directory = album_directory(album, artist, directories_by_album)
+    directory = album_directory(album, artist, directories_by_album, output_dir)
     cover = directory / "cover.jpg"
-    if not cover.exists():
-        cover_url = get_cover_url(musicbrainz.get("release_id"), info.get("thumbnail"))
-        try:
-            download_cover(cover_url, cover)
-        except (requests.RequestException, subprocess.CalledProcessError, RuntimeError) as error:
-            print(f"  Could not save album artwork: {error}", file=sys.stderr)
-            cover = None
+    if directory not in covers_checked:
+        covers_checked.add(directory)
+        topic_cover_url = get_topic_release_cover_url(
+            info, artist, title, album, cookie_options
+        )
+        cover_saved = False
+        if topic_cover_url:
+            try:
+                download_cover(topic_cover_url, cover)
+                cover_saved = True
+            except (requests.RequestException, subprocess.CalledProcessError, RuntimeError) as error:
+                print(f"  Could not save YouTube Topic artwork: {error}", file=sys.stderr)
+
+        if not cover_saved:
+            archive_cover_url = get_cover_url(musicbrainz.get("release_id"))
+            if archive_cover_url:
+                try:
+                    download_cover(archive_cover_url, cover)
+                    cover_saved = True
+                except (requests.RequestException, subprocess.CalledProcessError, RuntimeError) as error:
+                    print(f"  Could not save Cover Art Archive artwork: {error}", file=sys.stderr)
+
+        if not cover_saved and not cover.exists():
+            print("  No YouTube Topic or Cover Art Archive artwork found", file=sys.stderr)
+    cover = cover if cover.exists() else None
 
     filename = f"{safe_name(artist)} - {safe_name(title)}"
     audio_path = directory / f"{filename}.m4a"
@@ -305,6 +468,7 @@ def process_track(url, directories_by_album, cookie_options, normalize_audio=Tru
                 "noplaylist": True,
                 "format": "bestaudio[acodec^=mp4a]/bestaudio",
                 "outtmpl": str(Path(temp_dir) / "audio.%(ext)s"),
+                "progress_hooks": [download_progress_hook(f"{artist} - {title}")],
             }
             with yt_dlp.YoutubeDL(download_options) as ydl:
                 ydl.extract_info(url, download=True)
@@ -326,6 +490,13 @@ def main(argv=None):
         description="Download tracks from YouTube Music playlist or track URLs."
     )
     parser.add_argument("url_file", type=Path, help="text file containing one URL per line")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=SCRIPT_DIR,
+        metavar="DIRECTORY",
+        help=f"directory for downloaded albums and artwork (default: {SCRIPT_DIR})",
+    )
     cookie_source = parser.add_mutually_exclusive_group()
     cookie_source.add_argument(
         "--cookies-from-browser",
@@ -350,6 +521,11 @@ def main(argv=None):
         parser.error(str(error))
     if args.cookies and not args.cookies.is_file():
         parser.error(f"Cookie file not found: {args.cookies}")
+    output_dir = args.output_dir.expanduser().resolve()
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        parser.error(f"Could not create output directory {output_dir}: {error}")
 
     cookie_options = get_cookie_options(args)
     warn_if_youtube_components_missing()
@@ -358,8 +534,12 @@ def main(argv=None):
         return
 
     directories_by_album = {}
-    for source_url in urls:
-        print(f"URL: {source_url}")
+    covers_checked = set()
+    processed_count = 0
+    failed_count = 0
+    print(f"Output directory: {output_dir}")
+    for source_index, source_url in enumerate(urls, start=1):
+        print(f"\n[{source_index}/{len(urls)}] Reading URL: {source_url}")
         try:
             with yt_dlp.YoutubeDL({
                 **YDL_BASE_OPTIONS,
@@ -380,25 +560,30 @@ def main(argv=None):
         if not entries:
             print("  No tracks found", file=sys.stderr)
             continue
-        for index, entry in enumerate(entries, start=1):
-            if not entry:
-                continue
+        valid_entries = [entry for entry in entries if entry and track_url(entry)]
+        if not valid_entries:
+            print("  No tracks with usable URLs found", file=sys.stderr)
+            continue
+        print(f"  Found {len(valid_entries)} track(s)")
+        for index, entry in enumerate(valid_entries, start=1):
             url = track_url(entry)
-            if not url:
-                print(f"  Skipping entry {index}: no track URL", file=sys.stderr)
-                continue
-            print(f"[{index}/{len(entries)}] {entry.get('title') or url}")
+            print(f"\n  Track {index}/{len(valid_entries)}: {entry.get('title') or url}")
             try:
                 process_track(
                     url,
                     directories_by_album,
                     cookie_options,
+                    covers_checked,
+                    output_dir,
                     normalize_audio=not args.no_normalize,
                 )
+                processed_count += 1
             except (yt_dlp.utils.DownloadError, requests.RequestException, RuntimeError,
                     subprocess.CalledProcessError, OSError, ValueError) as error:
                 print(f"  Failed: {error}", file=sys.stderr)
+                failed_count += 1
             time.sleep(0.2)
+    print(f"\nFinished: {processed_count} track(s) processed, {failed_count} failed.")
 
 
 if __name__ == "__main__":

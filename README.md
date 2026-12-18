@@ -41,6 +41,29 @@ Album folders, audio, artwork, and lyrics are saved under the selected output di
 
 The script shows track progress and a live download bar in interactive terminals. In non-interactive output, it prints concise download status instead.
 
+## CSV downloader
+
+`csv_downloader.py` is a companion script for track-list CSV exports. The CSV must have `Title`, `Artist`, `Album`, and `URL` columns (column-name capitalization does not matter). For example:
+
+```csv
+Title,Artist,Album,URL
+"One More, Then I’ll Sleep","fakemink","London's Saviour","https://music.youtube.com/watch?v=Sb4BYgOGGck"
+```
+
+Run it by passing the CSV path:
+
+```sh
+python3 csv_downloader.py Downloaded.csv
+python3 csv_downloader.py Downloaded.csv --output-dir ~/Music/trackaggregator
+```
+
+The script creates one directory per album and saves AAC audio, `cover.jpg`, and lyrics beside each track. Cover art comes only from the YouTube track's own thumbnails; if YouTube provides no usable thumbnail, that track is reported as failed rather than using artwork from another service. MusicBrainz supplies the album year, genre, and track number when a matching recording and release are found. Cookie options and normalization behavior match `main.py`:
+
+```sh
+python3 csv_downloader.py Downloaded.csv --cookies-from-browser firefox
+python3 csv_downloader.py Downloaded.csv --cookies /path/to/cookies.txt --no-normalize
+```
+
 Audio is loudness-normalized by default to a target of **−14 LUFS** integrated loudness and **−1 dBTP** maximum true peak. Normalization requires re-encoding the audio to AAC at 256 kbps. To disable normalization and preserve AAC streams when possible, use:
 
 ```sh

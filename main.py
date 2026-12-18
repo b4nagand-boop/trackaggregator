@@ -81,15 +81,28 @@ def find_musicbrainz_metadata(artist, title, album):
         query["release"] = album
 
     results = musicbrainzngs.search_recordings(**query).get("recording-list", [])
+    wanted_title = normalized_text(title)
+    wanted_artist = normalized_text(artist)
     for recording in results:
+        if normalized_text(recording.get("title")) != wanted_title:
+            continue
+        credit = normalized_text(recording.get("artist-credit-phrase"))
+        if wanted_artist and (
+            not credit or (wanted_artist not in credit and credit not in wanted_artist)
+        ):
+            continue
+
         releases = recording.get("release-list", [])
         if not releases:
             continue
         if album:
             release = next(
-                (item for item in releases if item.get("title", "").casefold() == album.casefold()),
-                releases[0],
+                (item for item in releases
+                 if normalized_text(item.get("title")) == normalized_text(album)),
+                None,
             )
+            if not release:
+                continue
         else:
             release = releases[0]
         date = release.get("date") or recording.get("first-release-date", "")
@@ -129,9 +142,62 @@ def normalized_text(value):
 
 def topic_channel_artist(info):
     for channel in (info.get("channel"), info.get("uploader")):
-        if channel and channel.casefold().endswith(" - topic"):
+        if isinstance(channel, str) and channel.casefold().endswith(" - topic"):
             return normalized_text(channel[:-8])
     return None
+
+
+def artist_names(value):
+    values = value if isinstance(value, (list, tuple)) else [value]
+    names = []
+    for item in values:
+        if isinstance(item, dict):
+            item = item.get("name") or item.get("artist") or ""
+        for name in re.split(
+            r"\s+(?:feat(?:uring)?\.?|with)\s+|,\s*| & | x ",
+            str(item or ""),
+            flags=re.IGNORECASE,
+        ):
+            name = re.sub(r"\s+-\s+Topic$", "", name, flags=re.IGNORECASE)
+            if normalized_text(name):
+                names.append(normalized_text(name))
+    return names
+
+
+def clean_artist(value):
+    if isinstance(value, list):
+        value = ", ".join(str(item) for item in value)
+    return re.sub(r"\s+-\s+Topic$", "", str(value or ""), flags=re.IGNORECASE).strip()
+
+
+def title_matches(candidate, requested):
+    candidate_text = normalized_text(candidate)
+    requested_text = normalized_text(requested)
+    if not candidate_text or not requested_text:
+        return False
+    if candidate_text == requested_text:
+        return True
+
+    candidate_parts = re.split(r"\s+[-–—]\s+", str(candidate or ""))
+    if any(normalized_text(part) == requested_text for part in candidate_parts):
+        return True
+
+    suffixes = (
+        " official audio",
+        " official video",
+        " lyrics",
+        " audio",
+        " video",
+        " provided to youtube by",
+        " remastered",
+        " remaster",
+        " live",
+        " visualizer",
+    )
+    return any(
+        candidate_text.startswith(requested_text + suffix)
+        for suffix in suffixes
+    )
 
 
 def is_topic_release_track(info, artist, title, album):
@@ -139,20 +205,17 @@ def is_topic_release_track(info, artist, title, album):
     if not channel_artist:
         return False
 
-    track_title = normalized_text(info.get("track") or info.get("title"))
-    requested_title = normalized_text(title)
-    if not requested_title or not (
-        track_title == requested_title
-        or f" {requested_title} " in f" {track_title} "
-    ):
+    track_title = info.get("track") or info.get("title")
+    if not title_matches(track_title, title):
         return False
 
-    artist_names = artist if isinstance(artist, list) else re.split(
-        r"\s+(?:feat(?:uring)?\.?|with)\s+|,\s*| & | x ",
-        str(artist or ""),
-        flags=re.IGNORECASE,
+    expected_artists = artist_names(artist)
+    info_artists = artist_names(
+        info.get("artists") or info.get("artist") or info.get("creator")
     )
-    if not any(normalized_text(name) == channel_artist for name in artist_names):
+    if not expected_artists and info_artists:
+        expected_artists = info_artists
+    if channel_artist not in expected_artists and channel_artist not in info_artists:
         return False
 
     release_album = normalized_text(info.get("album"))
@@ -179,18 +242,21 @@ def cover_thumbnail(info):
 
 def get_topic_release_cover_url(info, artist, title, album, cookie_options):
     if is_topic_release_track(info, artist, title, album):
-        return cover_thumbnail(info)
+        thumbnail = cover_thumbnail(info)
+        if thumbnail:
+            return thumbnail
 
-    search_terms = " ".join(part for part in (artist, title, album) if part)
+    search_terms = " ".join(
+        f'"{part}"' for part in (title, artist, album) if part
+    )
     try:
         with yt_dlp.YoutubeDL({
             **YDL_BASE_OPTIONS,
             **cookie_options,
             "quiet": True,
             "no_warnings": True,
-            "extract_flat": True,
         }) as ydl:
-            results = ydl.extract_info(f"ytsearch10:{search_terms}", download=False)
+            results = ydl.extract_info(f"ytsearch20:{search_terms}", download=False)
     except yt_dlp.utils.DownloadError as error:
         print(f"  YouTube Topic release lookup failed: {error}", file=sys.stderr)
         return None
@@ -223,6 +289,28 @@ def download_cover(cover_url, destination):
             check=True,
         )
         converted.replace(destination)
+
+
+def replace_embedded_cover(audio_path, cover_path):
+    with tempfile.TemporaryDirectory(dir=audio_path.parent) as temp_dir:
+        updated_audio = Path(temp_dir) / audio_path.name
+        subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(audio_path),
+                "-i", str(cover_path),
+                "-map", "0:a:0",
+                "-map", "1:v:0",
+                "-map_metadata", "0",
+                "-c:a", "copy",
+                "-c:v", "mjpeg",
+                "-disposition:v:0", "attached_pic",
+                "-movflags", "+faststart",
+                str(updated_audio),
+            ],
+            check=True,
+        )
+        updated_audio.replace(audio_path)
 
 
 def download_lyrics(artist, title, album, duration, destination):
@@ -407,9 +495,9 @@ def process_track(
         raise RuntimeError("Could not read track information")
 
     title = info.get("track") or info.get("title") or "Unknown title"
-    artist = info.get("artist") or info.get("creator") or info.get("uploader") or ""
-    if isinstance(artist, list):
-        artist = ", ".join(artist)
+    artist = clean_artist(
+        info.get("artist") or info.get("creator") or info.get("uploader")
+    )
     album = info.get("album") or info.get("series") or ""
     genre = info.get("genre") or ""
     if isinstance(genre, list):
@@ -430,7 +518,6 @@ def process_track(
     directory = album_directory(album, artist, directories_by_album, output_dir)
     cover = directory / "cover.jpg"
     if directory not in covers_checked:
-        covers_checked.add(directory)
         topic_cover_url = get_topic_release_cover_url(
             info, artist, title, album, cookie_options
         )
@@ -453,12 +540,17 @@ def process_track(
 
         if not cover_saved and not cover.exists():
             print("  No YouTube Topic or Cover Art Archive artwork found", file=sys.stderr)
+        if cover_saved:
+            covers_checked.add(directory)
     cover = cover if cover.exists() else None
 
     filename = f"{safe_name(artist)} - {safe_name(title)}"
     audio_path = directory / f"{filename}.m4a"
     lyrics_path = directory / f"{filename}.lrc"
-    if not audio_path.exists():
+    if audio_path.exists():
+        if cover and directory in covers_checked:
+            replace_embedded_cover(audio_path, cover)
+    else:
         with tempfile.TemporaryDirectory(dir=directory) as temp_dir:
             download_options = {
                 **YDL_BASE_OPTIONS,

@@ -170,7 +170,7 @@ def clean_artist(value):
     return re.sub(r"\s+-\s+Topic$", "", str(value or ""), flags=re.IGNORECASE).strip()
 
 
-def title_matches(candidate, requested):
+def title_matches(candidate, requested, artists):
     candidate_text = normalized_text(candidate)
     requested_text = normalized_text(requested)
     if not candidate_text or not requested_text:
@@ -179,7 +179,16 @@ def title_matches(candidate, requested):
         return True
 
     candidate_parts = re.split(r"\s+[-–—]\s+", str(candidate or ""))
-    if any(normalized_text(part) == requested_text for part in candidate_parts):
+    expected_artists = set(artist_names(artists))
+    if len(candidate_parts) > 1 and any(
+        normalized_text(part) == requested_text
+        and any(
+            normalized_text(other) in expected_artists
+            for index, other in enumerate(candidate_parts)
+            if index != part_index
+        )
+        for part_index, part in enumerate(candidate_parts)
+    ):
         return True
 
     suffixes = (
@@ -189,9 +198,6 @@ def title_matches(candidate, requested):
         " audio",
         " video",
         " provided to youtube by",
-        " remastered",
-        " remaster",
-        " live",
         " visualizer",
     )
     return any(
@@ -206,13 +212,14 @@ def is_topic_release_track(info, artist, title, album):
         return False
 
     track_title = info.get("track") or info.get("title")
-    if not title_matches(track_title, title):
-        return False
-
-    expected_artists = artist_names(artist)
     info_artists = artist_names(
         info.get("artists") or info.get("artist") or info.get("creator")
     )
+    title_artists = [*artist_names(artist), *info_artists, channel_artist]
+    if not title_matches(track_title, title, title_artists):
+        return False
+
+    expected_artists = artist_names(artist)
     if not expected_artists and info_artists:
         expected_artists = info_artists
     if channel_artist not in expected_artists and channel_artist not in info_artists:
@@ -220,6 +227,8 @@ def is_topic_release_track(info, artist, title, album):
 
     release_album = normalized_text(info.get("album"))
     requested_album = normalized_text(album)
+    if requested_album == "unknown album":
+        requested_album = ""
     return not release_album or not requested_album or release_album == requested_album
 
 
@@ -247,7 +256,9 @@ def get_topic_release_cover_url(info, artist, title, album, cookie_options):
             return thumbnail
 
     search_terms = " ".join(
-        f'"{part}"' for part in (title, artist, album) if part
+        f'"{part}"'
+        for part in (title, artist, album)
+        if part and normalized_text(part) != "unknown album"
     )
     try:
         with yt_dlp.YoutubeDL({
